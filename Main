@@ -1,0 +1,598 @@
+import tkinter as tk
+from tkinter import ttk, simpledialog, messagebox, font
+import json
+import os
+import requests  # Para enviar mensajes a Telegram
+from datetime import datetime
+import winsound
+import threading
+from openpyxl import Workbook
+import ctypes
+import requests
+import calendar
+import re
+
+ARCHIVO_USUARIOS = "usuarios.json"
+
+ARCHIVO_HISTORIAL = "historial.json"
+
+#SERVER_URL = 
+# --- Datos del bot de Telegram ---
+TOKEN = "0" #
+CHAT_ID = "0"#
+URL = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+
+historial = []
+# --- Función para enviar mensajes a Telegram ---
+def enviar_mensaje_telegram(texto):
+    payload = {"chat_id": CHAT_ID, "text": texto}
+    try:
+        requests.post(URL, data=payload)
+    except Exception as e:
+        print("Error enviando mensaje:", e)
+    # Guardar el mensaje en el historial
+    historial = []
+    if os.path.exists(ARCHIVO_HISTORIAL):
+        with open(ARCHIVO_HISTORIAL, "r", encoding="utf-8") as f:
+            try:
+                historial = json.load(f)
+            except json.JSONDecodeError:
+                historial = []
+    # Añadir nuevo mensaje
+    historial.append(texto)
+    # Guardar historial actualizado
+    with open(ARCHIVO_HISTORIAL, "w", encoding="utf-8") as f:
+        json.dump(historial, f, indent=4)
+    # try:
+    #     response = requests.post(SERVER_URL, json={"registros": historial}, timeout=10)
+    #     if response.status_code == 200:
+    #         print("✅ Respuesta del servidor:", response.json())
+    #     else:
+    #         print("❌ Error:", response.status_code, response.text)
+    # except Exception as e:
+    #     print("⚠️ Error al enviar:", e)
+
+# --- Funciones ---
+def cargar_usuarios():
+    if os.path.exists(ARCHIVO_USUARIOS):
+        with open(ARCHIVO_USUARIOS, "r") as f:
+            return json.load(f)
+    return []
+
+def guardar_usuarios():
+    with open(ARCHIVO_USUARIOS, "w") as f:
+        json.dump(usuarios, f)
+
+def registrar_usuario():
+    nuevo_usuario = simpledialog.askstring("Registrar usuario", "Introduce el nombre del nuevo usuario:")
+    if nuevo_usuario:
+        if nuevo_usuario in usuarios:
+            messagebox.showerror("Error", "Ese usuario ya existe.")
+        else:
+            usuarios.append(nuevo_usuario)
+            guardar_usuarios()
+            actualizar_lista()
+            messagebox.showinfo("Éxito", f"Usuario '{nuevo_usuario}' registrado.")
+
+def actualizar_lista():
+    combo_usuarios["values"] = usuarios
+    combo_usuarios.set("")  # Esto deja el campo vacío al iniciar
+
+
+usuario_actual = None   #variable global para el usuario seleccionado
+def seleccionar_usuario(event=None):
+    global usuario_actual
+    usuario_actual = combo_usuarios.get()
+    if usuario_actual == "":
+        messagebox.showwarning("Advertencia", "Por favor, selecciona un usuario.")
+
+def show_frame(frame):
+    frame.tkraise()
+
+# --- Cargar historial ---
+def cargar_historial():
+    if os.path.exists(ARCHIVO_HISTORIAL):
+        with open(ARCHIVO_HISTORIAL, "r") as f:
+            return json.load(f)
+    return []
+
+    
+def _extraer_fecha_de_texto(texto):
+    """
+    Busca la primera aparición de una fecha en formato dd/mm/YYYY dentro de la cadena.
+    Devuelve un datetime.date si encuentra, o None en caso contrario.
+    """
+    m = re.search(r'(\d{1,2})/(\d{1,2})/(\d{4})', texto)
+    if not m:
+        return None
+    dia, mes, año = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    try:
+        return datetime(year=año, month=mes, day=dia).date()
+    except Exception:
+        return None
+
+def mostrar_historial():
+    historial = cargar_historial()
+    if not historial:
+        messagebox.showinfo("Historial", "No hay acciones registradas.")
+        return
+
+    # Convertir historial a tuplas (fecha, texto) cuando sea posible
+    eventos = []
+    for item in historial:
+        fecha = _extraer_fecha_de_texto(item)
+        eventos.append((fecha, item))
+
+    # --- Crear ventana principal del historial ---
+    ventana = tk.Toplevel(root)
+    ventana.title("Historial - Calendario")
+    ventana.geometry("1000x700")
+    ventana.grab_set()  # opcional: enfoca la ventana
+
+    # Marco superior para controles (año + navegación)
+    marco_top = tk.Frame(ventana)
+    marco_top.pack(fill=tk.X, pady=8, padx=8)
+
+    # Selector de año (Spinbox)
+    años = sorted({d.year for d, _ in [(e[0], e[1]) for e in eventos if e[0]]})
+    # Si no hay años detectados, añadimos el año actual
+    if not años:
+        años = [datetime.now().year]
+    año_actual = tk.IntVar(value=años[-1])  # por defecto el más reciente
+    spin_año = tk.Spinbox(marco_top, from_=min(años)-5, to=max(años)+5, textvariable=año_actual, width=6, font=fuente_normal)
+    tk.Label(marco_top, text="Año:", font=fuente_normal).pack(side=tk.LEFT, padx=(0,8))
+    spin_año.pack(side=tk.LEFT)
+
+    # Botón exportar (exporta todo el historial)
+    ttk.Button(marco_top, text="Exportar a Excel", command=lambda: exportar_historial_excel(historial)).pack(side=tk.RIGHT, padx=6)
+
+    # Contenedor central: meses / días
+    contenedor = tk.Frame(ventana)
+    contenedor.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+
+    # Vista meses (grid 3x4)
+    vista_meses = tk.Frame(contenedor)
+    vista_meses.pack(fill=tk.BOTH, expand=True)
+
+    # Vista dias (se alterna con meses)
+    vista_dias = tk.Frame(contenedor)
+    # No pack() inicialmente
+
+    # # Marco inferior para lista de eventos seleccionados
+    # marco_eventos = tk.Frame(ventana, relief=tk.GROOVE, bd=1)
+    # marco_eventos.pack(fill=tk.BOTH, expand=False, padx=8, pady=(0,8))
+    # tk.Label(marco_eventos, text="Eventos del día seleccionado:", font=("Arial", 12, "bold")).pack(anchor="w", padx=8, pady=(6,0))
+    # lista_eventos_frame = tk.Frame(marco_eventos)
+    # lista_eventos_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=6)
+
+    # scrollbar_eventos = tk.Scrollbar(lista_eventos_frame, orient=tk.VERTICAL)
+    # listbox_eventos = tk.Listbox(lista_eventos_frame, yscrollcommand=scrollbar_eventos.set, font=("Arial", 11), height=6)
+    # scrollbar_eventos.config(command=listbox_eventos.yview)
+    # listbox_eventos.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    # scrollbar_eventos.pack(side=tk.RIGHT, fill=tk.Y)
+
+    # Función para mostrar meses (se llama al inicio y cuando cambia año)
+    def mostrar_meses():
+        # limpiar vistas
+        for w in vista_meses.winfo_children():
+            w.destroy()
+        vista_dias.forget()
+        vista_meses.pack(fill=tk.BOTH, expand=True)
+
+        año_sel = int(año_actual.get())
+
+        meses = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"]
+
+        # Cabecera con año
+        lbl = tk.Label(vista_meses, text=f"Año: {año_sel}", font=("Arial", 16, "bold"))
+        lbl.pack(pady=(0,8))
+
+        grid = tk.Frame(vista_meses)
+        grid.pack(expand=True)
+
+        # Para cada mes crear botón; mostrar en 3 columnas x 4 filas
+        for idx, nombre in enumerate(meses, start=1):
+            r = (idx-1)//3
+            c = (idx-1)%3
+            mes_frame = tk.Frame(grid, relief=tk.RAISED, bd=1, padx=8, pady=6)
+            mes_frame.grid(row=r, column=c, padx=10, pady=10, sticky="nsew")
+
+            # Determinar si hay cualquier evento en ese mes/año para habilitar/deshabilitar visualmente
+            tiene_eventos = any((ev_date and ev_date.year == año_sel and ev_date.month == idx) for ev_date, _ in eventos)
+
+            btn_text = f"{nombre}\n({calendar.monthrange(año_sel, idx)[1]} días)"
+            btn = tk.Button(mes_frame, text=btn_text, width=20, height=4,
+                            command=lambda m=idx, y=año_sel: mostrar_dias(y, m))
+            btn.pack()
+
+            if not tiene_eventos:
+                # visualmente menos destacado si no hay eventos
+                btn.config(state=tk.NORMAL, fg="#666666")
+                btn.config(relief=tk.FLAT)
+            else:
+                # destacar
+                btn.config(fg="#004d00")
+
+        # hacer que las columnas crezcan
+        for i in range(3):
+            grid.grid_columnconfigure(i, weight=1)
+
+    # Función para mostrar días de un mes
+    def mostrar_dias(año, mes):
+        for w in vista_dias.winfo_children():
+            w.destroy()
+        vista_meses.forget()
+        vista_dias.pack(fill=tk.BOTH, expand=True)
+
+        nombre_mes = calendar.month_name[mes].capitalize()
+        tk.Label(vista_dias, text=f"{nombre_mes} {año}", font=("Arial", 16, "bold")).pack(pady=(0,8))
+
+        dias_frame = tk.Frame(vista_dias)
+        dias_frame.pack(expand=True, padx=8, pady=8)
+
+        # Número de días del mes y primer weekday
+        num_dias = calendar.monthrange(año, mes)[1]
+
+        # Crear botones en una cuadrícula (7 columnas para semanales) — más parecido a un calendario
+        encabezados = tk.Frame(dias_frame)
+        encabezados.pack()
+        for d, nombre in enumerate(["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"]):
+            tk.Label(encabezados, text=nombre, width=6).grid(row=0, column=d)
+
+        cal_grid = tk.Frame(dias_frame)
+        cal_grid.pack()
+
+        # Primer día de la semana (weekday: 0 lunes .. 6 domingo)
+        primer_weekday = calendar.monthrange(año, mes)[0]  # 0..6 (Mon..Sun)
+        row = 1
+        col = primer_weekday  # empezar columna
+
+        for dia in range(1, num_dias+1):
+            fecha_actual = datetime(year=año, month=mes, day=dia).date()
+            # comprobar si hay eventos en esa fecha
+            eventos_en_fecha = [txt for (f, txt) in eventos if f == fecha_actual]
+
+            if eventos_en_fecha:
+                btn = tk.Button(cal_grid, text=str(dia), width=6, height=2,
+                                command=lambda f=fecha_actual: mostrar_eventos_de_fecha(f))
+                btn.config(font=("Arial", 10, "bold"))
+            else:
+                # boton no destacado (pero aún clickable para ver que no hay eventos)
+                btn = tk.Button(cal_grid, text=str(dia), width=6, height=2,
+                                command=lambda f=fecha_actual: mostrar_eventos_de_fecha(f))
+                btn.config(fg="#aaaaaa")
+            btn.grid(row=row, column=col, padx=2, pady=2)
+
+            col += 1
+            if col > 6:
+                col = 0
+                row += 1
+
+        # Botón para volver a vista meses
+        btn_volver = ttk.Button(vista_dias, text="Volver a meses", command=mostrar_meses)
+        btn_volver.pack(pady=8)
+
+        # Función que rellena el listbox con los eventos de una fecha concreta
+    def mostrar_eventos_de_fecha(fecha):
+        # Crear una nueva ventana para mostrar los eventos
+        ventana_eventos = tk.Toplevel(root)
+        ventana_eventos.title(f"Eventos del {fecha.strftime('%d/%m/%Y')}")
+        ventana_eventos.geometry("800x600")  # tamaño inicial
+        ventana_eventos.grab_set()  # opcional: enfoca la ventana
+
+        # Cabecera
+        tk.Label(ventana_eventos, text=f"Eventos del {fecha.strftime('%d/%m/%Y')}",
+                font=("Arial", 16, "bold")).pack(pady=10)
+
+        # Frame con scroll para los eventos
+        frame_eventos = tk.Frame(ventana_eventos)
+        frame_eventos.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        scrollbar = tk.Scrollbar(frame_eventos, orient=tk.VERTICAL)
+        listbox = tk.Listbox(frame_eventos, yscrollcommand=scrollbar.set, font=("Arial", 12))
+        scrollbar.config(command=listbox.yview)
+        listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        # Insertar eventos
+        encontrados = [txt for (f, txt) in eventos if f == fecha]
+        if not encontrados:
+            listbox.insert(tk.END, "No hay eventos para este día.")
+        else:
+            for e in encontrados:
+                listbox.insert(tk.END, e)
+
+        # Botón para cerrar
+        ttk.Button(ventana_eventos, text="Cerrar", command=ventana_eventos.destroy).pack(pady=10)
+
+
+    # Actualizar meses si cambia el año en el Spinbox (añadimos un pequeño binding)
+    def on_año_change(*args):
+        mostrar_meses()
+    # vincular variable del spinbox
+    año_actual.trace_add("write", lambda *a: on_año_change())
+
+    # Botón Cerrar
+    cierre_frame = tk.Frame(ventana)
+    cierre_frame.pack(fill=tk.X, padx=8, pady=(0,8))
+    ttk.Button(cierre_frame, text="Cerrar", command=ventana.destroy).pack(side=tk.RIGHT)
+
+    # Mostrar meses inicial
+    mostrar_meses()
+
+def obtener_escritorio():
+    # Código para obtener la ruta real del escritorio en Windows
+    try:
+        # SHGetFolderPathW: 0x0000 para Desktop
+        buf = ctypes.create_unicode_buffer(260)
+        ctypes.windll.shell32.SHGetFolderPathW(None, 0x0000, None, 0, buf)
+        return buf.value
+    except Exception:
+        # Si falla, fallback a la ruta por defecto
+        return os.path.join(os.path.expanduser("~"), "Desktop")
+    
+def exportar_historial_excel(historial):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Historial"
+
+    # Encabezados
+    ws.append(["Entradas", "Salidas", "Descansos / Fin descanso"])
+
+    # Clasificar en listas
+    entradas = [item for item in historial if "Entrada" in item]
+    salidas = [item for item in historial if "Salida" in item]
+    descansos = [item for item in historial if "Descanso" in item or "Fin descanso" in item]
+
+    max_filas = max(len(entradas), len(salidas), len(descansos))
+
+    # Agregar filas, llenando con cadenas vacías cuando no hay dato
+    for i in range(max_filas):
+        fila = [
+            entradas[i] if i < len(entradas) else "",
+            salidas[i] if i < len(salidas) else "",
+            descansos[i] if i < len(descansos) else "",
+        ]
+        ws.append(fila)
+
+    # Ajustar ancho de columnas automáticamente
+    for col in ws.columns:
+        max_length = 0
+        column = col[0].column_letter  # Obtener letra de columna
+        for cell in col:
+            try:
+                if cell.value:
+                    max_length = max(max_length, len(str(cell.value)))
+            except:
+                pass
+        adjusted_width = max_length + 2
+        ws.column_dimensions[column].width = adjusted_width
+
+    # Guardar archivo
+    try:
+        desktop_path = obtener_escritorio()
+        if not os.path.exists(desktop_path):
+            messagebox.showerror("Error", f"No se encontró la carpeta Escritorio en:\n{desktop_path}")
+        else:
+            nombre_archivo = f"historial_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+            ruta_completa = os.path.join(desktop_path, nombre_archivo)
+            wb.save(ruta_completa)
+            messagebox.showinfo("Exportación completada", f"Historial exportado a:\n{ruta_completa}")
+    except Exception as e:
+        messagebox.showerror("Error", f"No se pudo exportar el historial.\n{e}")
+
+# --- Interfaz ---
+root = tk.Tk()
+root.title("Registro de Usuarios - Bar Apple")
+root.geometry("800x600")
+
+# Forzar a que tkinter calcule la geometría antes de centrar
+root.update_idletasks()
+
+# Obtener dimensiones de la pantalla y de la ventana
+ancho_ventana = 800
+alto_ventana = 600
+ancho_pantalla = root.winfo_screenwidth()
+alto_pantalla = root.winfo_screenheight()
+
+# Calcular coordenadas centradas
+x = (ancho_pantalla // 2) - (ancho_ventana // 2)
+y = (alto_pantalla // 2) - (alto_ventana // 2)
+
+# Colocar la ventana centrada
+root.geometry(f"{ancho_ventana}x{alto_ventana}+{x}+{y}")
+
+root.configure(bg="#e6f0ff")
+root.resizable(False, False)
+
+if os.path.exists("icono.ico"):
+    root.iconbitmap("icono.ico")
+
+usuarios = cargar_usuarios()
+
+historial = cargar_historial()
+
+# Fuentes
+fuente_titulo = ("Arial", 18, "bold")
+fuente_normal = font.Font(family="Arial", size=22)
+fuente_lista = font.Font(family="Arial", size=32)
+
+# Estilo ttk
+style = ttk.Style()
+style.theme_use("clam")
+style.configure("TCombobox", font=fuente_normal, padding=8)
+style.configure("TButton", font=fuente_normal, padding=8)
+root.option_add('*TCombobox*Listbox.font', fuente_lista)
+root.option_add('*TCombobox*Listbox.height', 10)
+
+# Frames
+frame_main = tk.Frame(root, bg="#e6f0ff")
+frame_other = tk.Frame(root, bg="#f0fff0")
+
+for frame in (frame_main, frame_other):
+    frame.grid(row=0, column=0, sticky="nsew")
+
+# --- Pantalla principal ---
+titulo = tk.Label(frame_main, text="Selecciona o registra un usuario", font=fuente_titulo, bg="#e6f0ff")
+titulo.pack(pady=15)
+
+combo_usuarios = ttk.Combobox(frame_main, state="readonly", width=25, font=fuente_normal)
+combo_usuarios.pack(pady=10, ipadx=10, ipady=8)
+combo_usuarios.bind("<<ComboboxSelected>>", seleccionar_usuario)
+
+def ir_a_segunda_pantalla():
+    if not usuario_actual:
+        messagebox.showwarning("Advertencia", "Por favor, selecciona un usuario primero.")
+        return
+    titulo2.config(text=f"¿Qué quieres hacer {usuario_actual}?")
+    aviso_label.config(text="")
+    show_frame(frame_other)
+
+# Botón para ir a la segunda pantalla
+# Definir estilo para el botón "Aceptar"
+style.configure("Aceptar.TButton",
+                background="Blue",
+                foreground="White",
+                font=fuente_normal,
+                padding=8)
+boton_otrapantalla = ttk.Button(frame_main, text="Aceptar", style="Aceptar.TButton", command= ir_a_segunda_pantalla)
+boton_otrapantalla.pack(pady=20, ipadx=10, ipady=8)
+
+# Cambiar color al pasar el ratón por encima
+style.map("Aceptar.TButton",
+          background=[("active", "DodgerBlue")],  # color cuando el ratón pasa encima
+          foreground=[("active", "white")])
+
+# Botón para registrar un nuevo usuario
+boton_registrar = ttk.Button(frame_main, text="Registrar nuevo usuario", command=registrar_usuario)
+boton_registrar.pack(pady=10, ipadx=10, ipady=8)
+
+
+def modificar_o_eliminar_usuario():
+    global usuarios
+    seleccionado = combo_usuarios.get()
+
+    if not seleccionado:
+        messagebox.showwarning("Advertencia", "Por favor, selecciona un usuario primero.")
+        return
+
+    ventana_opciones = tk.Toplevel(root)
+    ventana_opciones.title(f"Modificar o eliminar '{seleccionado}'")
+    ventana_opciones.geometry("350x200")
+    ventana_opciones.configure(bg="#f9f9f9")
+
+    tk.Label(ventana_opciones, text=f"Usuario actual: {seleccionado}",
+             font=("Arial", 14, "bold"), bg="#f9f9f9").pack(pady=10)
+
+    def cambiar_nombre():
+        nuevo_nombre = simpledialog.askstring("Modificar usuario", "Introduce el nuevo nombre:")
+        if nuevo_nombre:
+            if nuevo_nombre in usuarios:
+                messagebox.showerror("Error", "Ese usuario ya existe.")
+            else:
+                index = usuarios.index(seleccionado)
+                usuarios[index] = nuevo_nombre
+                guardar_usuarios()
+                actualizar_lista()
+                combo_usuarios.set(nuevo_nombre)
+                messagebox.showinfo("Éxito", f"Usuario cambiado a '{nuevo_nombre}'.")
+                ventana_opciones.destroy()
+
+    def eliminar_usuario():
+        if messagebox.askyesno("Eliminar usuario", f"¿Seguro que quieres eliminar '{seleccionado}'?"):
+            usuarios.remove(seleccionado)
+            guardar_usuarios()
+            actualizar_lista()
+            combo_usuarios.set("")
+            messagebox.showinfo("Eliminado", f"Usuario '{seleccionado}' eliminado.")
+            ventana_opciones.destroy()
+
+    ttk.Button(ventana_opciones, text="Cambiar nombre", command=cambiar_nombre).pack(pady=10)
+    ttk.Button(ventana_opciones, text="Eliminar usuario", command=eliminar_usuario).pack(pady=10)
+
+# Botón para modificar o eliminar
+boton_modificar = ttk.Button(frame_main, text="Modificar/Eliminar usuario", command=modificar_o_eliminar_usuario)
+boton_modificar.pack(pady=10, ipadx=10, ipady=8)
+
+# Botón para mostrar el historial
+boton_historial = ttk.Button(frame_main, text="Mostrar historial", command=mostrar_historial)
+boton_historial.pack(pady=10, ipadx=10, ipady=8)
+# --- Segunda pantalla ---
+titulo2 = tk.Label(frame_other, text="", font=fuente_titulo, bg="#f0fff0")
+titulo2.pack(pady=15)
+
+# Etiqueta para mostrar avisos
+aviso_label = tk.Label(frame_other, text="", font=("Arial", 16), bg="#f0fff0", fg="green")
+aviso_label.pack(pady=10)
+
+# Función para mostrar el aviso
+def mostrar_aviso(text):
+    aviso_label.config(text=f"Se ha seleccionado: {text}")
+
+def flash_verde():
+    # Crear una ventana superpuesta transparente sobre la principal
+    flash = tk.Toplevel(root)
+    flash.overrideredirect(True)  # sin bordes ni barra de título
+    flash.attributes("-topmost", True)  # siempre encima
+    flash.geometry(f"{root.winfo_width()}x{root.winfo_height()}+{root.winfo_rootx()}+{root.winfo_rooty()}")
+    flash.configure(bg="#00ff00")
+    flash.attributes("-alpha", 0.4)  # nivel inicial de transparencia (0.0 = invisible, 1.0 = opaco)
+
+    def desvanecer(opacidad):
+        if opacidad > 0:
+            flash.attributes("-alpha", opacidad)
+            root.after(180, desvanecer, opacidad - 0.05)  # reduce opacidad gradualmente
+        else:
+            flash.destroy()
+
+    desvanecer(0.4)
+
+# Definir estilo para el botón "Volver"
+style.configure("Volver.TButton",
+                background="Green",
+                foreground="Black",
+                font=fuente_normal,
+                padding=8)
+
+ttk.Button(frame_other, text="Entrada",
+           command=lambda: (flash_verde(), enviar_mensaje_telegram(f"{usuario_actual} ha pulsado Entrada el dia {datetime.now().strftime('%d/%m/%Y')} a las {datetime.now().strftime('%H:%M')}"),
+                            mostrar_aviso("Entrada"), boton_entrada())
+           ).pack(pady=8, ipadx=10, ipady=8)
+
+ttk.Button(frame_other, text="Salida",
+           command=lambda: (flash_verde(), enviar_mensaje_telegram(f"{usuario_actual} ha pulsado Salida el dia {datetime.now().strftime('%d/%m/%Y')} a las {datetime.now().strftime('%H:%M')}"),
+                            mostrar_aviso("Salida"))
+           ).pack(pady=8, ipadx=10, ipady=8)
+
+ttk.Button(frame_other, text="Descanso",
+           command=lambda: (flash_verde(), enviar_mensaje_telegram(f"{usuario_actual} ha pulsado Descanso el dia {datetime.now().strftime('%d/%m/%Y')} a las {datetime.now().strftime('%H:%M')}"),
+                            mostrar_aviso("Descanso"))
+           ).pack(pady=8, ipadx=10, ipady=8)
+
+ttk.Button(frame_other, text="Fin descanso",
+           command=lambda: (flash_verde(), enviar_mensaje_telegram(f"{usuario_actual} ha pulsado Fin descanso el dia {datetime.now().strftime('%d/%m/%Y')} a las {datetime.now().strftime('%H:%M')}"),
+                            mostrar_aviso("Fin descanso"))
+           ).pack(pady=8, ipadx=10, ipady=8)
+
+ttk.Button(frame_other, text="Volver", style="Volver.TButton",
+           command=lambda: show_frame(frame_main)
+           ).pack(pady=20, ipadx=10, ipady=8)
+
+def boton_entrada():
+    hilo = threading.Thread(target=reproducir_sonido_async)
+    hilo.daemon = True  # Se cierra cuando se cierra el programa
+    hilo.start()
+
+def reproducir_sonido_async():
+    # Si es Nuria, sonar
+    if usuario_actual == "Nuria":
+        # Ruta relativa al archivo
+        ruta_sonido = os.path.join(os.path.dirname(__file__), "Sonidos", "chino_tlabaja.wav")
+        winsound.PlaySound(ruta_sonido, winsound.SND_FILENAME)
+
+# Inicializar
+actualizar_lista()
+show_frame(frame_main)
+root.grid_rowconfigure(0, weight=1)
+root.grid_columnconfigure(0, weight=1)
+root.mainloop()
